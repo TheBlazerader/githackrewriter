@@ -5,19 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>loader</title>
 <script>
-/* ===== jsDelivr (GitHub) -> GitHack runtime rewriter =====
+/* ===== jsDelivr (GitHub) -> GitHack / JSDMirror runtime rewriter =====
    Must run before anything else on the page. It:
    - rewrites any jsdelivr.net/gh/... URL passed to fetch, XHR, script/img/iframe/link src, setAttribute,
      innerHTML, document.write
    - downloads every script that ends up on GitHack, rewrites jsdelivr GitHub URLs inside its source,
      then runs the rewritten copy (so nested scripts get the same treatment, recursively)
    - rewrites jsdelivr GitHub URLs inside fetched text/JSON responses
+   The dropdown picks the target. JSDMirror uses the same paths as jsDelivr, so only the host changes.
    Change GITHACK to 'https://rawcdn.githack.com' for the production CDN (needs tags/commit hashes). */
 (function () {
   'use strict';
 
   var GITHACK = 'https://raw.githack.com';
-  var DEFAULT_REF = 'main'; // used for @latest or no version; falls back to "master" on a 404
+  var JSDMIRROR = 'https://cdn.jsdmirror.cn';
+  var DEFAULT_REF = 'main'; // GitHack only: used for @latest or no version; falls back to "master" on a 404
+  var mirror = 'githack';   // 'githack' or 'jsdmirror', set by the dropdown
 
   // https://cdn.jsdelivr.net/gh/USER/REPO@VERSION  ->  https://raw.githack.com/USER/REPO/VERSION
   // Only the prefix is swapped; the rest of the path is left untouched.
@@ -26,6 +29,9 @@
   function rewriteText(t) {
     if (typeof t !== 'string' || t.indexOf('jsdelivr') === -1) return t;
     return t.replace(GH_RE, function (_m, user, repo, ver) {
+      if (mirror === 'jsdmirror') {
+        return JSDMIRROR + '/gh/' + user + '/' + repo + (ver ? '@' + ver : '');
+      }
       return GITHACK + '/' + user + '/' + repo + '/' + (ver && ver !== 'latest' ? ver : DEFAULT_REF);
     });
   }
@@ -121,13 +127,14 @@
   });
 
   /* ---------- script loader (the recursive part) ---------- */
-  var GITHACK_HOST = /^https:\/\/raw(?:cdn)?\.githack\.com\//;
+  // Scripts from either target get pre-processed
+  var MIRROR_HOST = /^https:\/\/(?:raw(?:cdn)?\.githack\.com\/|cdn\.jsdmirror\.cn\/gh\/)/;
 
   function needsLoader(el) {
     return el instanceof HTMLScriptElement &&
       !el.__ugsDone &&
       el.type !== 'module' &&
-      GITHACK_HOST.test(el.src || '');
+      MIRROR_HOST.test(el.src || '');
   }
 
   function fetchScriptText(url) {
@@ -152,8 +159,8 @@
       var blob = new Blob([rewriteText(code) + '\n//# sourceURL=' + url], { type: 'text/javascript' });
       origScriptSrc.set.call(el, URL.createObjectURL(blob));
     }).catch(function (err) {
-      // Fall back to loading the GitHack URL directly (API-level hooks above still apply at runtime)
-      console.warn('[githack] could not pre-process', url, err);
+      // Fall back to loading the mirror URL directly (API-level hooks above still apply at runtime)
+      console.warn('[loader] could not pre-process', url, err);
     });
   }
 
@@ -172,7 +179,7 @@
   ['appendChild', 'insertBefore', 'replaceChild'].forEach(function (n) { wrapInsert(Node.prototype, n); });
   ['append', 'prepend', 'before', 'after'].forEach(function (n) { wrapInsert(Element.prototype, n); });
 
-  window.__githack = { rewriteText: rewriteText, fetchScriptText: fetchScriptText };
+  window.__githack = { MIRROR_HOST: MIRROR_HOST, setMirror: function (m) { mirror = m; }, rewriteText: rewriteText, fetchScriptText: fetchScriptText };
 })();
 </script>
 
@@ -186,8 +193,12 @@
         align-items: center;
         justify-content: center;
     }
+    main { width: min(560px, 88vw); text-align: center; }
+    label { display: block; margin-bottom: 16px; }
+    select { margin-left: 8px; padding: 6px 10px; font: inherit; color: white; background: #2e3244; border: 1px solid rgba(255,255,255,0.35); border-radius: 8px; }
     #drop {
-        width: min(560px, 88vw);
+        box-sizing: border-box;
+        width: 100%;
         padding: 56px 24px;
         text-align: center;
         border: 3px dashed rgba(255,255,255,0.35);
@@ -210,13 +221,21 @@
 
 </head>
 <body>
+    <main>
+    <label for="mirror">Mirror:
+        <select id="mirror">
+            <option value="githack">GitHack (raw.githack.com)</option>
+            <option value="jsdmirror">JSDMirror (cdn.jsdmirror.cn)</option>
+        </select>
+    </label>
     <div id="drop">
         <h1>Drop an HTML file here</h1>
         <p>or click to choose one</p>
-        <p>The page is replaced with your file, and every jsdelivr GitHub (<code>/gh/</code>) request is switched to GitHack.</p>
+        <p>The page is replaced with your file, and every jsdelivr GitHub (<code>/gh/</code>) request is switched to the mirror chosen above.</p>
         <p>Refresh to come back to this screen.</p>
         <div id="status"></div>
     </div>
+    </main>
     <input type="file" id="file" accept=".html,.htm,text/html">
 <script>
 (function () {
@@ -226,14 +245,16 @@
   var drop = document.getElementById('drop');
   var picker = document.getElementById('file');
   var statusEl = document.getElementById('status');
-  var GH_HOST = /^https:\/\/raw(?:cdn)?\.githack\.com\//;
+  var select = document.getElementById('mirror');
+  hk.setMirror(select.value);
+  select.addEventListener('change', function () { hk.setMirror(select.value); });
 
   function setStatus(msg, isErr) {
     statusEl.textContent = msg;
     statusEl.className = isErr ? 'err' : '';
   }
 
-  // Rewrites the dropped HTML, and pre-processes external <script src> tags that point at GitHack:
+  // Rewrites the dropped HTML, and pre-processes external <script src> tags that point at the chosen mirror:
   // each is downloaded, has its own jsdelivr GitHub URLs rewritten, and is swapped for a blob URL.
   // This keeps the browser's native script order, async/defer behaviour and DOMContentLoaded timing.
   function prepareHtml(html) {
@@ -244,13 +265,13 @@
       matches.push({ full: m[0], pre: m[1], q: m[2], url: m[3], post: m[4], index: m.index });
     }
     return Promise.all(matches.map(function (x) {
-      if (!GH_HOST.test(x.url) || /type\s*=\s*["']?module/i.test(x.full)) return null;
+      if (!hk.MIRROR_HOST.test(x.url) || /type\s*=\s*["']?module/i.test(x.full)) return null;
       return hk.fetchScriptText(x.url).then(function (code) {
         var blob = new Blob([hk.rewriteText(code) + '\n//# sourceURL=' + x.url], { type: 'text/javascript' });
         return URL.createObjectURL(blob);
       }).catch(function (err) {
-        console.warn('[githack] could not pre-process', x.url, err);
-        return null; // leave the GitHack URL in place; runtime hooks still apply
+        console.warn('[loader] could not pre-process', x.url, err);
+        return null; // leave the mirror URL in place; runtime hooks still apply
       });
     })).then(function (urls) {
       var out = '', last = 0;
