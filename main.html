@@ -5,22 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>loader</title>
 <script>
-/* ===== jsDelivr (GitHub) -> GitHack / JSDMirror runtime rewriter =====
+/* ===== jsDelivr (GitHub) -> GitHack / JSDMirror / esm.sh / Statically runtime rewriter =====
    Must run before anything else on the page. It:
    - rewrites any jsdelivr.net/gh/... URL passed to fetch, XHR, script/img/iframe/link src, setAttribute,
      innerHTML, document.write
    - downloads every script that ends up on GitHack, rewrites jsdelivr GitHub URLs inside its source,
      then runs the rewritten copy (so nested scripts get the same treatment, recursively)
    - rewrites jsdelivr GitHub URLs inside fetched text/JSON responses
-   The dropdown picks the target. JSDMirror uses the same paths as jsDelivr, so only the host changes.
+   The dropdown picks the target. JSDMirror and esm.sh keep jsDelivr's paths, so only the host changes.
+   esm.sh is used through raw.esm.sh so files arrive untransformed (not converted to ES modules).
    Change GITHACK to 'https://rawcdn.githack.com' for the production CDN (needs tags/commit hashes). */
 (function () {
   'use strict';
 
   var GITHACK = 'https://raw.githack.com';
   var JSDMIRROR = 'https://cdn.jsdmirror.cn';
-  var DEFAULT_REF = 'main'; // GitHack only: used for @latest or no version; falls back to "master" on a 404
-  var mirror = 'githack';   // 'githack' or 'jsdmirror', set by the dropdown
+  var ESMSH = 'https://raw.esm.sh';
+  var STATICALLY = 'https://cdn.statically.io';
+  var DEFAULT_REF = 'main'; // GitHack and Statically: used for @latest or no version; falls back to "master" on a 404
+  var mirror = 'githack';   // 'githack', 'jsdmirror', 'esmsh' or 'statically', set by the dropdown
 
   // https://cdn.jsdelivr.net/gh/USER/REPO@VERSION  ->  https://raw.githack.com/USER/REPO/VERSION
   // Only the prefix is swapped; the rest of the path is left untouched.
@@ -29,8 +32,11 @@
   function rewriteText(t) {
     if (typeof t !== 'string' || t.indexOf('jsdelivr') === -1) return t;
     return t.replace(GH_RE, function (_m, user, repo, ver) {
-      if (mirror === 'jsdmirror') {
-        return JSDMIRROR + '/gh/' + user + '/' + repo + (ver ? '@' + ver : '');
+      if (mirror === 'jsdmirror' || mirror === 'esmsh') {
+        return (mirror === 'esmsh' ? ESMSH : JSDMIRROR) + '/gh/' + user + '/' + repo + (ver ? '@' + ver : '');
+      }
+      if (mirror === 'statically') {
+        return STATICALLY + '/gh/' + user + '/' + repo + '@' + (ver && ver !== 'latest' ? ver : DEFAULT_REF);
       }
       return GITHACK + '/' + user + '/' + repo + '/' + (ver && ver !== 'latest' ? ver : DEFAULT_REF);
     });
@@ -128,7 +134,7 @@
 
   /* ---------- script loader (the recursive part) ---------- */
   // Scripts from either target get pre-processed
-  var MIRROR_HOST = /^https:\/\/(?:raw(?:cdn)?\.githack\.com\/|cdn\.jsdmirror\.cn\/gh\/)/;
+  var MIRROR_HOST = /^https:\/\/(?:raw(?:cdn)?\.githack\.com\/|(?:cdn\.jsdmirror\.cn|raw\.esm\.sh|cdn\.statically\.io)\/gh\/)/;
 
   function needsLoader(el) {
     return el instanceof HTMLScriptElement &&
@@ -140,7 +146,9 @@
   function fetchScriptText(url) {
     return origFetch(url).then(function (r) {
       if (r.ok) return origText.call(r);
-      var alt = url.replace(/^(https:\/\/raw(?:cdn)?\.githack\.com\/[^\/]+\/[^\/]+\/)main(?=\/|$)/, '$1master');
+      var alt = url
+        .replace(/^(https:\/\/raw(?:cdn)?\.githack\.com\/[^\/]+\/[^\/]+\/)main(?=\/|$)/, '$1master')
+        .replace(/^(https:\/\/cdn\.statically\.io\/gh\/[^\/]+\/[^\/@]+@)main(?=\/|$)/, '$1master');
       if (r.status === 404 && alt !== url) {
         return origFetch(alt).then(function (r2) {
           if (!r2.ok) throw new Error('HTTP ' + r2.status);
@@ -226,6 +234,8 @@
         <select id="mirror">
             <option value="githack">GitHack (raw.githack.com)</option>
             <option value="jsdmirror">JSDMirror (cdn.jsdmirror.cn)</option>
+            <option value="esmsh">esm.sh (raw.esm.sh)</option>
+            <option value="statically">Statically (cdn.statically.io)</option>
         </select>
     </label>
     <div id="drop">
